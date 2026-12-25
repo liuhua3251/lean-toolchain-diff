@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lean-toolchain-diff"
+version = "0.1.0"
+description = "Zero-dependency CLI and GitHub Action for diffing Lean 4 toolchains and Lake manifests, estimating rebuild impact, and scanning for upgrade migrations."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+authors = [
+  { name = "liuhua" },
+]
+keywords = ["lean4", "mathlib", "lake", "toolchain", "migration", "diff", "ci"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Mathematics",
+  "Topic :: Software Development :: Build Tools",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/liuhua3251/lean-toolchain-diff"
+Repository = "https://github.com/liuhua3251/lean-toolchain-diff"
+
+[project.scripts]
+lean-toolchain-diff = "lean_toolchain_diff.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

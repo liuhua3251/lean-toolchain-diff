@@ -1,0 +1,145 @@
+name: "Lean Toolchain Diff"
+description: "Diff Lean 4 toolchains and Lake manifests, estimate rebuild impact, and scan for Lean 4 / Mathlib upgrade migrations."
+author: "liuhua"
+branding:
+  icon: "git-compare"
+  color: "purple"
+
+inputs:
+  old-path:
+    description: "Old directory, lean-toolchain file, or lake-manifest.json file."
+    required: true
+  new-path:
+    description: "New directory, lean-toolchain file, or lake-manifest.json file."
+    required: true
+  scan-path:
+    description: "Optional path to a Lean 4 repository or file to scan for upgrade migrations."
+    required: false
+    default: ""
+  format:
+    description: "Output report format: text, json, or markdown."
+    required: false
+    default: "text"
+  fail-on-downgrade:
+    description: "Fail the action if a Lean toolchain downgrade is detected (true/false)."
+    required: false
+    default: "false"
+  fail-on-removed:
+    description: "Fail the action if any Lake manifest package is removed (true/false)."
+    required: false
+    default: "false"
+
+outputs:
+  toolchain-changed:
+    description: "Whether the Lean toolchain changed (true or false)."
+    value: ${{ steps.run-diff.outputs.toolchain-changed }}
+  impact:
+    description: "Estimated rebuild impact: none, package, downstream, or full-toolchain."
+    value: ${{ steps.run-diff.outputs.impact }}
+  packages-changed:
+    description: "Number of Lake manifest packages added, removed, or updated."
+    value: ${{ steps.run-diff.outputs.packages-changed }}
+  migration-hits:
+    description: "Number of Lean 4 / Mathlib migration hits found when scan-path is set."
+    value: ${{ steps.run-diff.outputs.migration-hits }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run lean-toolchain-diff
+      id: run-diff
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_OLD_PATH: ${{ inputs.old-path }}
+        INPUT_NEW_PATH: ${{ inputs.new-path }}
+        INPUT_SCAN_PATH: ${{ inputs.scan-path }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON_DOWNGRADE: ${{ inputs.fail-on-downgrade }}
+        INPUT_FAIL_ON_REMOVED: ${{ inputs.fail-on-removed }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import subprocess
+        import sys
+
+        action_src = os.path.join(os.environ["ACTION_PATH"], "src")
+        env = os.environ.copy()
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = action_src if not existing_pp else f"{action_src}{os.pathsep}{existing_pp}"
+
+        old_path = env["INPUT_OLD_PATH"]
+        new_path = env["INPUT_NEW_PATH"]
+        scan_path = env.get("INPUT_SCAN_PATH", "").strip()
+        fmt = env.get("INPUT_FORMAT", "text") or "text"
+        fail_downgrade = env.get("INPUT_FAIL_ON_DOWNGRADE", "false").lower() == "true"
+        fail_removed = env.get("INPUT_FAIL_ON_REMOVED", "false").lower() == "true"
+
+        diff_cmd = [sys.executable, "-m", "lean_toolchain_diff", "diff", old_path, new_path]
+        if fail_downgrade:
+            diff_cmd.append("--fail-on-downgrade")
+        if fail_removed:
+            diff_cmd.append("--fail-on-removed")
+
+        json_proc = subprocess.run(
+            diff_cmd + ["--format", "json"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if json_proc.returncode == 2:
+            sys.stderr.write(json_proc.stderr)
+            sys.exit(2)
+
+        diff_payload = json.loads(json_proc.stdout)["diff"]
+        diff_failed = json_proc.returncode != 0
+
+        if fmt == "json":
+            print(json_proc.stdout.strip())
+        else:
+            render_proc = subprocess.run(diff_cmd + ["--format", fmt], env=env)
+            if render_proc.returncode == 2:
+                sys.exit(2)
+
+        toolchain_changed = bool(diff_payload["toolchain"]["changed"])
+        impact = str(diff_payload["impact"])
+        packages_changed = int(diff_payload["summary"]["packages_changed"])
+        migration_hits = 0
+
+        if scan_path:
+            scan_cmd = [sys.executable, "-m", "lean_toolchain_diff", "scan-migrations", scan_path]
+            old_tc = diff_payload["toolchain"].get("old")
+            new_tc = diff_payload["toolchain"].get("new")
+            if old_tc and old_tc.get("major") is not None:
+                scan_cmd.extend(["--from-version", old_tc["tag"]])
+            if new_tc and new_tc.get("major") is not None:
+                scan_cmd.extend(["--to-version", new_tc["tag"]])
+
+            mig_json_proc = subprocess.run(
+                scan_cmd + ["--format", "json"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            if mig_json_proc.returncode != 0:
+                sys.stderr.write(mig_json_proc.stderr)
+                sys.exit(mig_json_proc.returncode)
+            mig_payload = json.loads(mig_json_proc.stdout)
+            migration_hits = int(mig_payload["summary"]["hits"])
+
+            if fmt == "json":
+                print(mig_json_proc.stdout.strip())
+            else:
+                subprocess.run(scan_cmd + ["--format", fmt], env=env, check=True)
+
+        github_output = os.environ.get("GITHUB_OUTPUT")
+        if github_output:
+            with open(github_output, "a", encoding="utf-8") as out:
+                out.write(f"toolchain-changed={'true' if toolchain_changed else 'false'}\n")
+                out.write(f"impact={impact}\n")
+                out.write(f"packages-changed={packages_changed}\n")
+                out.write(f"migration-hits={migration_hits}\n")
+
+        sys.exit(1 if diff_failed else 0)
+        PY

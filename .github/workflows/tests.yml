@@ -1,0 +1,83 @@
+name: Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
+          - os: ubuntu-latest
+            python-version: "3.12"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        run: python -m pip install --no-deps .
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: CLI smoke test
+        run: |
+          lean-toolchain-diff --help
+          lean-toolchain-diff --version
+          python - <<'PY'
+          import json
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          sha1 = "a" * 40
+          sha2 = "b" * 40
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              old_dir = root / "old"
+              new_dir = root / "new"
+              old_dir.mkdir()
+              new_dir.mkdir()
+
+              (old_dir / "lean-toolchain").write_text("leanprover/lean4:v4.34.0\n", encoding="utf-8")
+              (new_dir / "lean-toolchain").write_text("leanprover/lean4:v4.35.0\n", encoding="utf-8")
+              (old_dir / "lake-manifest.json").write_text(
+                  json.dumps({
+                      "version": "1.1.0",
+                      "packagesDir": ".lake/packages",
+                      "packages": [
+                          {"type": "git", "name": "mathlib", "url": "https://github.com/leanprover-community/mathlib4", "rev": sha1, "inputRev": "v4.34.0", "inherited": False}
+                      ],
+                  }),
+                  encoding="utf-8",
+              )
+              (new_dir / "lake-manifest.json").write_text(
+                  json.dumps({
+                      "version": "1.1.0",
+                      "packagesDir": ".lake/packages",
+                      "packages": [
+                          {"type": "git", "name": "mathlib", "url": "https://github.com/leanprover-community/mathlib4", "rev": sha2, "inputRev": "v4.35.0", "inherited": False}
+                      ],
+                  }),
+                  encoding="utf-8",
+              )
+              (new_dir / "Main.lean").write_text("import Mathlib.Data.Real.Basic\n", encoding="utf-8")
+
+              subprocess.run(["lean-toolchain-diff", "diff", str(old_dir), str(new_dir)], check=True)
+              subprocess.run(["lean-toolchain-diff", "scan-migrations", str(new_dir), "--from-version", "4.33.0", "--to-version", "4.36.0"], check=True)
+              subprocess.run(["lean-toolchain-diff", "check-pair", str(new_dir / "lean-toolchain"), str(new_dir / "lake-manifest.json")], check=True)
+          PY
